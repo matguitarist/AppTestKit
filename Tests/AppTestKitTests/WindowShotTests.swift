@@ -81,6 +81,18 @@ struct ScreenAreaTests {
         if !counts { #expect(!FileManager.default.fileExists(atPath: url.path)) }
     }
 
+    @Test("the async screencapture checks the same way, off Swift's threads")
+    func checkedCaptureAsync() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try #require(Self.tinyPNG()).write(to: url)
+        #expect(await WindowShot.screencapture(["-x", url.path], writing: url, tool: "/usr/bin/true"))
+        #expect(!(await WindowShot.screencapture(["-x", url.path], writing: url, tool: "/usr/bin/false")))
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        let missing = URL(fileURLWithPath: "/nonexistent-AppTestKit/\(UUID()).png")
+        #expect(!(await WindowShot.screencapture(["-x", "-l", "0", missing.path], writing: missing)))
+    }
+
     static func tinyPNG() -> Data? {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)

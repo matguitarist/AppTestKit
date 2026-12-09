@@ -247,20 +247,23 @@ public enum WindowShot {
         var scale: CGFloat
     }
 
-    /// Takes `plan` on a thread of its own, never the main one or one of Swift's, since screencapture can take
-    /// seconds; true when the PNG is there afterwards.
+    /// Takes `plan` without blocking the main thread or one of Swift's: screencapture runs through ProcessKit's
+    /// async `Shell.run`, which waits on a thread of its own. True when a real PNG is there afterwards.
+    @concurrent
     private nonisolated static func shoot(_ plan: Plan, to url: URL) async -> Bool {
-        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            Thread.detachNewThread { done.resume(returning: shootNow(plan, to: url)) }
-        }
+        guard let area = plan.area else { return await screencapture(plan.arguments, writing: url) }
+        if let data = await composeArea(area, target: plan.window, known: plan.known, scale: plan.scale),
+           (try? data.write(to: url)) != nil { return true }
+        return await screencapture(plan.arguments, writing: url)
     }
 
-    /// Takes `plan` on this thread. A screen area is made of this app's windows only, each taken alone and put
-    /// together, so another app's window over this one stays out; when that can't be done, the area is taken
-    /// as the screen shows it.
+    /// Takes `plan` on this thread, for `captureNow`. A screen area is made of this app's windows only, each taken
+    /// alone and put together, so another app's window over this one stays out; when that can't be done, the area
+    /// is taken as the screen shows it.
     private nonisolated static func shootNow(_ plan: Plan, to url: URL) -> Bool {
         guard let area = plan.area else { return screencapture(plan.arguments, writing: url) }
-        if let data = composeArea(area, target: plan.window, known: plan.known, scale: plan.scale), (try? data.write(to: url)) != nil { return true }
+        if let data = composeAreaNow(area, target: plan.window, known: plan.known, scale: plan.scale),
+           (try? data.write(to: url)) != nil { return true }
         return screencapture(plan.arguments, writing: url)
     }
 
@@ -268,34 +271,86 @@ public enum WindowShot {
     /// it (its sheet, its popovers) and nothing of other apps', so the target window is taken that way and placed
     /// where its group is; a menu over it, a window of its own, is taken alone and drawn on top. Nil when the target
     /// window can't be taken (no Screen Recording permission) or isn't on screen.
-    private nonisolated static func composeArea(_ area: CGRect, target: Int, known: Set<Int>, scale: CGFloat) -> Data? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] ?? []
-        let pieces = pieces(target: target, area: area, pid: getpid(), windows: list, known: known)
-        guard let first = pieces.first else { return nil }
-        let folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let group = pieces.map(\.frame).reduce(first.frame) { $0.union($1) }
+    private nonisolated static func composeArea(_ area: CGRect, target: Int, known: Set<Int>, scale: CGFloat) async -> Data? {
+        guard var shot = AreaShot(area: area, target: target, known: known, scale: scale) else { return nil }
+        defer { shot.cleanUp() }
+        for piece in shot.pieces where shot.needs(piece) {
+            let file = shot.file(for: piece)
+            let taken = await screencapture(["-x", "-o", "-l", String(piece.number), file.path], writing: file)
+            guard shot.add(piece, taken: taken, file: file) else { return nil }
+        }
+        return shot.composed()
+    }
+
+    /// `composeArea` on this thread, for `captureNow`.
+    private nonisolated static func composeAreaNow(_ area: CGRect, target: Int, known: Set<Int>, scale: CGFloat) -> Data? {
+        guard var shot = AreaShot(area: area, target: target, known: known, scale: scale) else { return nil }
+        defer { shot.cleanUp() }
+        for piece in shot.pieces where shot.needs(piece) {
+            let file = shot.file(for: piece)
+            let taken = screencapture(["-x", "-o", "-l", String(piece.number), file.path], writing: file)
+            guard shot.add(piece, taken: taken, file: file) else { return nil }
+        }
+        return shot.composed()
+    }
+
+    /// A screen area being put together from this app's windows, one capture at a time.
+    private struct AreaShot {
+        let area: CGRect
+        let target: Int
+        let known: Set<Int>
+        let scale: CGFloat
+        let pieces: [Piece]
+        let group: CGRect
+        let folder: URL
         var images: [(image: CGImage, frame: CGRect)] = []
-        for piece in pieces {
-            // A window of the target's group is already in the target's picture.
-            if piece.number != target, known.contains(piece.number), images.contains(where: { $0.frame.contains(piece.frame) }) {
-                continue
-            }
-            let file = folder.appending(path: "\(piece.number).png")
-            guard screencapture(["-x", "-o", "-l", String(piece.number), file.path], writing: file),
-                  let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+
+        /// Nil when the target window isn't on screen.
+        init?(area: CGRect, target: Int, known: Set<Int>, scale: CGFloat) {
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] ?? []
+            let pieces = WindowShot.pieces(target: target, area: area, pid: getpid(), windows: list, known: known)
+            guard let first = pieces.first else { return nil }
+            self.area = area
+            self.target = target
+            self.known = known
+            self.scale = scale
+            self.pieces = pieces
+            group = pieces.map(\.frame).reduce(first.frame) { $0.union($1) }
+            folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+
+        /// False for a window of the target's group: it is already in the target's picture.
+        func needs(_ piece: Piece) -> Bool {
+            piece.number == target || !known.contains(piece.number) || !images.contains { $0.frame.contains(piece.frame) }
+        }
+
+        func file(for piece: Piece) -> URL {
+            folder.appending(path: "\(piece.number).png")
+        }
+
+        /// Adds the piece's picture; false when the target itself couldn't be taken, which ends the area.
+        mutating func add(_ piece: Piece, taken: Bool, file: URL) -> Bool {
+            guard taken, let source = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                  let frame = coverage(width: image.width, height: image.height, scale: scale,
-                                       candidates: [piece.frame, group, first.frame.union(piece.frame)]) else {
-                if piece.number == target { return nil }
-                continue
+                  let first = pieces.first,
+                  let frame = WindowShot.coverage(width: image.width, height: image.height, scale: scale,
+                                                  candidates: [piece.frame, group, first.frame.union(piece.frame)]) else {
+                return piece.number != target
             }
             images.append((image, frame))
+            return true
         }
-        let whole = images.map(\.frame).reduce(area) { $0.union($1) }
-        return compose(images, area: whole, scale: scale)
+
+        func composed() -> Data? {
+            let whole = images.map(\.frame).reduce(area) { $0.union($1) }
+            return WindowShot.compose(images, area: whole, scale: scale)
+        }
+
+        func cleanUp() {
+            try? FileManager.default.removeItem(at: folder)
+        }
     }
 
     /// Which of `candidates` a picture of `width` by `height` pixels covers at `scale` pixels per point: a window
@@ -309,6 +364,14 @@ public enum WindowShot {
     nonisolated static func screencapture(_ arguments: [String], writing url: URL,
                                           tool: String = "/usr/sbin/screencapture") -> Bool {
         let result = try? Shell.runSync(tool, arguments, timeout: screencaptureTimeout)
+        return checkCapture(succeeded: result?.succeeded == true, url: url)
+    }
+
+    /// `screencapture` without blocking a thread of Swift's: ProcessKit's async `Shell.run`, stopped past
+    /// `screencaptureTimeout`. Same checks.
+    nonisolated static func screencapture(_ arguments: [String], writing url: URL,
+                                          tool: String = "/usr/sbin/screencapture") async -> Bool {
+        let result = try? await Shell.run(tool, arguments, timeout: screencaptureTimeout)
         return checkCapture(succeeded: result?.succeeded == true, url: url)
     }
 
