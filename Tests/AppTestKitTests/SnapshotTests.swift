@@ -107,6 +107,25 @@ struct SnapshotRunTests {
         #expect(outcome != .noWindow)
     }
 
+    @Test("layoutData's bytes land next to the PNG, with the window's content size")
+    func layoutData() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var sizes: [CGSize] = []
+        let run = SnapshotRun(request: SnapshotRequest(folder: folder), layoutData: { sizes.append($0); return Data("{}".utf8) },
+                              output: { _ in }, quit: {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        await run.capture("probed", .dark, window: window)
+        #expect(sizes == [CGSize(width: 200, height: 120)])
+        let file = WindowShot.layoutURL(for: run.url("probed", .dark))
+        #expect(try Data(contentsOf: file) == Data("{}".utf8))
+    }
+
     @Test("a snapshot run makes stdout line-buffered, as a self-test does")
     func lineBuffered() throws {
         setvbuf(stdout, nil, _IOFBF, 0)

@@ -21,6 +21,9 @@ public final class SnapshotRun {
     public var settle: Duration = .seconds(0.8)
     /// Writes the grid probes' file for each PNG: (layout file, window content size). The app's `GridProbes`.
     public var layout: (@MainActor (URL, CGSize) -> Void)?
+    /// The grid probes' file for each PNG as bytes, given the window content size, written off the main thread:
+    /// `{ GridProbes.shared.layoutData(window: $0) }`. Use it instead of `layout`, which writes on the main thread.
+    public var layoutData: (@MainActor (CGSize) -> Data?)?
 
     private let output: @MainActor (String) -> Void
     private let quit: @MainActor () -> Void
@@ -29,10 +32,12 @@ public final class SnapshotRun {
     /// A run for `request`. `output` gets each line of the run's own; `quit` ends the app.
     public init(request: SnapshotRequest,
                 layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                layoutData: (@MainActor (CGSize) -> Data?)? = nil,
                 output: @escaping @MainActor (String) -> Void = { print($0) },
                 quit: @escaping @MainActor () -> Void = SnapshotRun.terminateApp) {
         self.request = request
         self.layout = layout
+        self.layoutData = layoutData
         self.output = output
         self.quit = quit
     }
@@ -44,6 +49,7 @@ public final class SnapshotRun {
     public static func requested(env: [String: String] = ProcessInfo.processInfo.environment,
                                  refusal: String = "set APP_STORE to a file in /tmp",
                                  layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                                 layoutData: (@MainActor (CGSize) -> Data?)? = nil,
                                  output: @escaping @MainActor (String) -> Void = { print($0) },
                                  quit: @escaping @MainActor () -> Void = SnapshotRun.terminateApp) -> SnapshotRun? {
         guard let request = SnapshotRequest(env: env) else { return nil }
@@ -53,7 +59,7 @@ public final class SnapshotRun {
             quit()
             return nil
         }
-        return SnapshotRun(request: request, layout: layout, output: output, quit: quit)
+        return SnapshotRun(request: request, layout: layout, layoutData: layoutData, output: output, quit: quit)
     }
 
     /// True when `page` should be shot (`APP_SNAPSHOT_PAGES`).
@@ -117,7 +123,7 @@ public final class SnapshotRun {
             return .noWindow
         }
         return await WindowShot.capture(window, to: url(name, appearance), area: area, fallback: fallback, layout: layout,
-                                        output: output)
+                                        layoutData: layoutData, output: output)
     }
 
     /// Takes `<name>.png` of `window`, the main window when nil, in the look the app has now: a shot taken once,
@@ -131,7 +137,7 @@ public final class SnapshotRun {
             return .noWindow
         }
         return await WindowShot.capture(window, to: url(name), area: area, fallback: fallback, layout: layout,
-                                        output: output)
+                                        layoutData: layoutData, output: output)
     }
 
     /// Runs `body` once in light and once in dark, with the look applied first.

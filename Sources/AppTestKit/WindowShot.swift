@@ -65,14 +65,19 @@ public enum WindowShot {
 
     /// Takes `window` to the PNG at `url`. Activates the app and brings the window to the front first, so it looks
     /// like a window someone is using: real accent colors and focus rings. `layout` writes the grid probes' file
-    /// (`layoutURL(for:)`) with the window's content size, before the capture. screencapture runs off the main
+    /// (`layoutURL(for:)`) with the window's content size, before the capture, on the main thread; `layoutData`
+    /// returns the file's bytes instead (`GridProbes.shared.layoutData(window:)`), and the file is written off it. screencapture runs off the main
     /// thread, three times at most, since the first capture of a run sometimes misses the window. `output` gets the
     /// line (`WindowShot.output` when not given).
     @discardableResult
     public static func capture(_ window: NSWindow, to url: URL, area: Area = .window, fallback: Bool = true,
                                layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                               layoutData: (@MainActor (CGSize) -> Data?)? = nil,
                                output: @MainActor (String) -> Void = WindowShot.output) async -> Outcome {
         let plan = prepare(window, to: url, area: area, layout: layout)
+        if let data = layoutData?(window.contentView?.bounds.size ?? .zero) {
+            _ = await write(data, to: layoutURL(for: url))
+        }
         for attempt in 1...3 {
             if await Self.shoot(plan, to: url) {
                 output("SNAPSHOT \(url.path)")
@@ -84,12 +89,16 @@ public enum WindowShot {
     }
 
     /// `capture` without leaving the main thread, for a moment that can't wait: a menu open in its own tracking loop
-    /// shot from a timer. Blocks while screencapture runs. `output` gets the line (`WindowShot.output` when not given).
+    /// shot from a timer. Blocks while screencapture runs, and writes `layoutData`'s file on the main thread too. `output` gets the line (`WindowShot.output` when not given).
     @discardableResult
     public static func captureNow(_ window: NSWindow, to url: URL, area: Area = .window, fallback: Bool = true,
                                   layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                                  layoutData: (@MainActor (CGSize) -> Data?)? = nil,
                                   output: @MainActor (String) -> Void = WindowShot.output) -> Outcome {
         let plan = prepare(window, to: url, area: area, layout: layout)
+        if let data = layoutData?(window.contentView?.bounds.size ?? .zero) {
+            try? data.write(to: layoutURL(for: url))
+        }
         for attempt in 1...3 {
             if Self.shootNow(plan, to: url) {
                 output("SNAPSHOT \(url.path)")
