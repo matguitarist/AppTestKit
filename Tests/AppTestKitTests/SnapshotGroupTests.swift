@@ -47,9 +47,6 @@ struct SnapshotRunGroupTests {
                               output: { lines.append($0) }, quit: {})
         var shown: [String] = []
         var settled: [String] = []
-        let saved = WindowShot.output
-        WindowShot.output = { lines.append($0) }
-        defer { WindowShot.output = saved }
         await run.shootPages(["parts-low", "parts-restock"], in: "states",
                              window: { _ in nil }, settle: { settled.append($0); return .zero }) { shown.append($0) }
         await run.shootPages(["log"]) { shown.append($0) }

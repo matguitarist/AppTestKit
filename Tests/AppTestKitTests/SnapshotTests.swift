@@ -88,6 +88,37 @@ struct SnapshotRunTests {
         #expect(quits == 1)
     }
 
+    @Test("a capture's line goes to the run's own output, not WindowShot.output")
+    func captureLineGoesToTheRun() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var lines: [String] = []
+        let run = SnapshotRun(request: SnapshotRequest(folder: folder), output: { lines.append($0) }, quit: {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let outcome = await run.capture("one", .light, window: window)
+        #expect(lines.count == 1)
+        #expect(lines.first?.hasPrefix("SNAPSHOT ") == true)
+        #expect(lines.first?.contains(folder.appending(path: "one-light.png").path) == true)
+        #expect(outcome != .noWindow)
+    }
+
+    @Test("a snapshot run makes stdout line-buffered, as a self-test does")
+    func lineBuffered() throws {
+        setvbuf(stdout, nil, _IOFBF, 0)
+        #expect(stdout.pointee._flags & Int16(__SLBF) == 0)
+        _ = SnapshotRun.requested(env: ["APP_SNAPSHOT": "/tmp/s", "APP_STORE": "/tmp/x.json"], output: { _ in }, quit: {})
+        #expect(stdout.pointee._flags & Int16(__SLBF) != 0)
+        setvbuf(stdout, nil, _IOFBF, 0)
+        _ = SnapshotRun.requested(env: ["APP_SNAPSHOT": "/tmp/s"], output: { _ in }, quit: {})
+        #expect(stdout.pointee._flags & Int16(__SLBF) != 0)
+        SelfTest.printLinesAtOnce()
+    }
+
     @Test("pages not asked for are skipped without touching a window")
     func skipped() async {
         let run = SnapshotRun(request: SnapshotRequest(folder: URL(fileURLWithPath: "/tmp/s"), pages: ["library"]),

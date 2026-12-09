@@ -38,13 +38,16 @@ public final class SnapshotRun {
     }
 
     /// The run asked for in `env`, or nil when `APP_SNAPSHOT` isn't set. Snapshots never run against real data:
-    /// without `APP_STORE` in /tmp, prints "SNAPSHOT refused: <refusal>", quits, and returns nil.
+    /// without `APP_STORE` in /tmp, prints "SNAPSHOT refused: <refusal>", quits, and returns nil. In a snapshot run
+    /// stdout becomes line-buffered, as in a self-test, so every line reaches the script at once and a crash keeps
+    /// the lines before it.
     public static func requested(env: [String: String] = ProcessInfo.processInfo.environment,
                                  refusal: String = "set APP_STORE to a file in /tmp",
                                  layout: (@MainActor (URL, CGSize) -> Void)? = nil,
                                  output: @escaping @MainActor (String) -> Void = { print($0) },
                                  quit: @escaping @MainActor () -> Void = SnapshotRun.terminateApp) -> SnapshotRun? {
         guard let request = SnapshotRequest(env: env) else { return nil }
+        SelfTest.printLinesAtOnce()
         guard TestRun.hasTestStore(env: env) else {
             output("SNAPSHOT refused: \(refusal)")
             quit()
@@ -113,7 +116,8 @@ public final class SnapshotRun {
             output("SNAPSHOT no window")
             return .noWindow
         }
-        return await WindowShot.capture(window, to: url(name, appearance), area: area, fallback: fallback, layout: layout)
+        return await WindowShot.capture(window, to: url(name, appearance), area: area, fallback: fallback, layout: layout,
+                                        output: output)
     }
 
     /// Takes `<name>.png` of `window`, the main window when nil, in the look the app has now: a shot taken once,
@@ -126,7 +130,8 @@ public final class SnapshotRun {
             output("SNAPSHOT no window")
             return .noWindow
         }
-        return await WindowShot.capture(window, to: url(name), area: area, fallback: fallback, layout: layout)
+        return await WindowShot.capture(window, to: url(name), area: area, fallback: fallback, layout: layout,
+                                        output: output)
     }
 
     /// Runs `body` once in light and once in dark, with the look applied first.

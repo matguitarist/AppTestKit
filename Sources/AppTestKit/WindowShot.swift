@@ -36,7 +36,8 @@ public enum WindowShot {
         case noWindow
     }
 
-    /// Where each line goes. stdout unless a test changes it.
+    /// Where each line goes when a capture isn't given its own `output`: stdout. `SnapshotRun` passes its own, so
+    /// nothing needs to change this.
     public static var output: @MainActor (String) -> Void = { print($0) }
 
     /// The line printed when a capture falls back to drawing.
@@ -65,10 +66,12 @@ public enum WindowShot {
     /// Takes `window` to the PNG at `url`. Activates the app and brings the window to the front first, so it looks
     /// like a window someone is using: real accent colors and focus rings. `layout` writes the grid probes' file
     /// (`layoutURL(for:)`) with the window's content size, before the capture. screencapture runs off the main
-    /// thread, three times at most, since the first capture of a run sometimes misses the window.
+    /// thread, three times at most, since the first capture of a run sometimes misses the window. `output` gets the
+    /// line (`WindowShot.output` when not given).
     @discardableResult
     public static func capture(_ window: NSWindow, to url: URL, area: Area = .window, fallback: Bool = true,
-                               layout: (@MainActor (URL, CGSize) -> Void)? = nil) async -> Outcome {
+                               layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                               output: @MainActor (String) -> Void = WindowShot.output) async -> Outcome {
         let plan = prepare(window, to: url, area: area, layout: layout)
         for attempt in 1...3 {
             if await Self.shoot(plan, to: url) {
@@ -77,14 +80,15 @@ public enum WindowShot {
             }
             if attempt < 3 { try? await Task.sleep(for: .seconds(0.5)) }
         }
-        return await drawInstead(window, to: url, fallback: fallback)
+        return await drawInstead(window, to: url, fallback: fallback, output: output)
     }
 
     /// `capture` without leaving the main thread, for a moment that can't wait: a menu open in its own tracking loop
-    /// shot from a timer. Blocks while screencapture runs.
+    /// shot from a timer. Blocks while screencapture runs. `output` gets the line (`WindowShot.output` when not given).
     @discardableResult
     public static func captureNow(_ window: NSWindow, to url: URL, area: Area = .window, fallback: Bool = true,
-                                  layout: (@MainActor (URL, CGSize) -> Void)? = nil) -> Outcome {
+                                  layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                                  output: @MainActor (String) -> Void = WindowShot.output) -> Outcome {
         let plan = prepare(window, to: url, area: area, layout: layout)
         for attempt in 1...3 {
             if Self.shootNow(plan, to: url) {
@@ -155,7 +159,8 @@ public enum WindowShot {
         }
     }
 
-    private static func drawInstead(_ window: NSWindow, to url: URL, fallback: Bool) async -> Outcome {
+    private static func drawInstead(_ window: NSWindow, to url: URL, fallback: Bool,
+                                    output: @MainActor (String) -> Void) async -> Outcome {
         guard fallback, let data = drawPNG(window), await write(data, to: url) else {
             output("SNAPSHOT failed \(url.path)")
             return .failed
