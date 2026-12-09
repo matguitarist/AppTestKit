@@ -168,13 +168,15 @@ public final class SelfTest {
     // MARK: Helpers
 
     /// Waits until `condition` holds, checking every `interval`, for at most `timeout`. Returns whether it held.
+    /// A cancelled task stops waiting at once and returns whether the condition holds then.
     public static func wait(upTo timeout: Duration = .seconds(5), every interval: Duration = .milliseconds(100),
                             until condition: @MainActor () -> Bool) async -> Bool {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         while !condition() {
             if clock.now >= deadline { return false }
-            try? await Task.sleep(for: interval)
+            // A cancelled sleep returns at once: without this, the loop would spin until the deadline.
+            do { try await Task.sleep(for: interval) } catch { return condition() }
         }
         return true
     }

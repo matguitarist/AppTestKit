@@ -159,6 +159,21 @@ struct SelfTestTests {
         #expect(!never)
     }
 
+    @Test("wait stops at once when its task is cancelled, instead of spinning until the timeout")
+    func waitCancelled() async {
+        final class Calls { var count = 0 }
+        let calls = Calls()
+        let task = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await SelfTest.wait(upTo: .seconds(1), every: .milliseconds(100)) { calls.count += 1; return false }
+        }
+        let start = ContinuousClock.now
+        let held = await task.value
+        #expect(!held)
+        #expect(calls.count <= 2)
+        #expect(ContinuousClock.now - start < .milliseconds(500))
+    }
+
     @Test("check within waits for state that settles later")
     func checkWithin() async {
         let recorder = Recorder()
