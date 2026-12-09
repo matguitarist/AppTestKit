@@ -304,11 +304,30 @@ public enum WindowShot {
         candidates.first { abs($0.width * scale - CGFloat(width)) <= 2 && abs($0.height * scale - CGFloat(height)) <= 2 }
     }
 
-    /// Runs screencapture through ProcessKit, stopped past `screencaptureTimeout`; true when the file is there
-    /// afterwards.
-    nonisolated static func screencapture(_ arguments: [String], writing url: URL) -> Bool {
-        _ = try? Shell.runSync("/usr/sbin/screencapture", arguments, timeout: screencaptureTimeout)
-        return FileManager.default.fileExists(atPath: url.path)
+    /// Runs screencapture through ProcessKit, stopped past `screencaptureTimeout`; true when it exited with 0 and
+    /// left a PNG with pixels at `url`. Anything else it left there is removed, so it can't pass for a capture.
+    nonisolated static func screencapture(_ arguments: [String], writing url: URL,
+                                          tool: String = "/usr/sbin/screencapture") -> Bool {
+        let result = try? Shell.runSync(tool, arguments, timeout: screencaptureTimeout)
+        return checkCapture(succeeded: result?.succeeded == true, url: url)
+    }
+
+    /// True when screencapture succeeded and `url` holds a real PNG; removes the file otherwise.
+    nonisolated static func checkCapture(succeeded: Bool, url: URL) -> Bool {
+        if succeeded, isPNG(at: url) { return true }
+        try? FileManager.default.removeItem(at: url)
+        return false
+    }
+
+    /// True when `url` is a PNG file that reads as a picture at least one pixel wide and high.
+    public nonisolated static func isPNG(at url: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return false }
+        return true
     }
 
     @concurrent

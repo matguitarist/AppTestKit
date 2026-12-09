@@ -63,6 +63,30 @@ struct ScreenAreaTests {
         #expect(!WindowShot.screencapture(["-x", "-l", "0", url.path], writing: url))
     }
 
+    @Test("a capture counts only when screencapture exits with 0 and leaves a real PNG", arguments: [
+        ("/usr/bin/true", "png", true), ("/usr/bin/false", "png", false),
+        ("/usr/bin/true", "empty", false), ("/usr/bin/true", "garbage", false), ("/usr/bin/true", "none", false),
+    ])
+    func checkedCapture(tool: String, file: String, counts: Bool) throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        switch file {
+        case "png": try #require(Self.tinyPNG()).write(to: url)
+        case "empty": try Data().write(to: url)
+        case "garbage": try Data("not a picture".utf8).write(to: url)
+        default: break
+        }
+        #expect(WindowShot.screencapture(["-x", url.path], writing: url, tool: tool) == counts)
+        // A file that doesn't count isn't left behind for the next step to mistake for a capture.
+        if !counts { #expect(!FileManager.default.fileExists(atPath: url.path)) }
+    }
+
+    static func tinyPNG() -> Data? {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        return rep?.representation(using: .png, properties: [:])
+    }
+
     @Test("a window taken with its popover covers their union; alone, its frame")
     func coverage() {
         let window = CGRect(x: 200, y: 432, width: 600, height: 428)

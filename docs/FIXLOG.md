@@ -1,5 +1,16 @@
 # Fix log
 
+## 2026-12-09 A failed screencapture could pass for a capture
+
+Symptom: "SNAPSHOT <path>" printed for a PNG that was empty or broken, so the run looked fine and the picture was
+missing.
+Cause: `WindowShot.screencapture` only checked that a file existed afterwards; it ignored screencapture's exit status
+and what the file held.
+Fix: it now needs exit status 0 and a file that reads as a PNG with pixels (`WindowShot.isPNG(at:)`), and removes
+anything else it left, so the retry or the drawn fallback takes over.
+Rule: a tool's output file counts only when the tool exited with 0 and the file reads back as what was asked for;
+remove a file that doesn't, so no later step mistakes it for a result.
+
 ## 2026-12-09 Snapshot lines went to the wrong place, or came in a block at quit
 
 Symptom: a `SnapshotRun` made with its own `output` still printed its "SNAPSHOT <path>" lines to stdout, and tests
