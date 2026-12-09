@@ -17,7 +17,7 @@ macOS 14 or later. AppKit only.
 SwiftPM (`Package.swift`):
 
 ```swift
-.package(url: "https://github.com/matguitarist/AppTestKit", from: "0.2.0"),
+.package(url: "https://github.com/matguitarist/AppTestKit", from: "0.3.0"),
 // in the app target:
 .product(name: "AppTestKit", package: "AppTestKit"),
 ```
@@ -28,7 +28,7 @@ XcodeGen (`project.yml`):
 packages:
   AppTestKit:
     url: https://github.com/matguitarist/AppTestKit
-    from: 0.2.0
+    from: 0.3.0
 targets:
   App:
     dependencies:
