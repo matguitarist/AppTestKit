@@ -144,6 +144,52 @@ struct SelfTestTests {
         #expect(recorder.exits == [1])
     }
 
+    @Test("a run still going at its deadline fails, is cancelled, and ends with the summary")
+    func deadline() async {
+        let recorder = Recorder()
+        let start = ContinuousClock.now
+        let task = recorder.test.run(deadline: .milliseconds(50), arguments: ["--selftest"], env: testStore) {
+            recorder.test.check("first", true)
+            try? await Task.sleep(for: .seconds(30))
+        }
+        await task?.value
+        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(recorder.lines == ["PASS first", "FAIL the self-test finished within 0.05 s: still running",
+                                   "SELFTEST FAIL 1 of 2 checks"])
+        #expect(recorder.exits == [1])
+    }
+
+    @Test("a run that ends in time isn't failed by its deadline later")
+    func deadlineAfterFinish() async {
+        let recorder = Recorder()
+        let task = recorder.test.run(deadline: .milliseconds(30), arguments: ["--selftest"], env: testStore) {
+            recorder.test.check("quick", true)
+        }
+        await task?.value
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(recorder.lines == ["PASS quick", "SELFTEST PASS 1 checks"])
+        #expect(recorder.exits == [0])
+    }
+
+    @Test("ending a test run arms the exit code, asks the app to quit, and exits itself when the quit is cancelled")
+    func endEnforcesTheCode() async {
+        var armed: [Int32] = []
+        var terminates = 0
+        var exits: [Int32] = []
+        let end = ProcessEnd(arm: { armed.append($0) }, terminate: { terminates += 1 }, exit: { exits.append($0) },
+                             grace: .milliseconds(20))
+        await end.end(1).value
+        #expect(armed == [1] && terminates == 1 && exits == [1])
+    }
+
+    @Test("a nonzero code replaces the 0 a normal quit exits with; 0 lets the exit go on")
+    func exitOverride() {
+        #expect(ExitStatus.override(armed: 1) == 1)
+        #expect(ExitStatus.override(armed: 0) == nil)
+        #expect(SelfTest.describe(.seconds(900)) == "900 s")
+        #expect(SelfTest.describe(.milliseconds(50)) == "0.05 s")
+    }
+
     @Test("--selftest anywhere in the arguments asks for the self-test")
     func requested() {
         #expect(SelfTest.requested(arguments: ["App", "-AppleLanguages", "(fr)", "--selftest"]))

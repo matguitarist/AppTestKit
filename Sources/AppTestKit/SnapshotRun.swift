@@ -25,16 +25,22 @@ public final class SnapshotRun {
     /// `{ GridProbes.shared.layoutData(window: $0) }`. Use it instead of `layout`, which writes on the main thread.
     public var layoutData: (@MainActor (CGSize) -> Data?)?
 
+    /// Captures that wrote nothing ("SNAPSHOT failed …") or found no window ("SNAPSHOT no window") so far.
+    public private(set) var failures = 0
+    /// What `finish` quits with: 0 when every capture was written, 1 otherwise.
+    public var exitCode: Int32 { failures == 0 ? 0 : 1 }
+
     private let output: @MainActor (String) -> Void
-    private let quit: @MainActor () -> Void
+    private let quit: @MainActor (Int32) -> Void
     private var wake: DisplayWake?
 
-    /// A run for `request`. `output` gets each line of the run's own; `quit` ends the app.
+    /// A run for `request`. `output` gets each line of the run's own; `quit` ends the app with the exit code:
+    /// by default through `NSApp.terminate`, and the process exits with that code however the app quits.
     public init(request: SnapshotRequest,
                 layout: (@MainActor (URL, CGSize) -> Void)? = nil,
                 layoutData: (@MainActor (CGSize) -> Data?)? = nil,
                 output: @escaping @MainActor (String) -> Void = { print($0) },
-                quit: @escaping @MainActor () -> Void = SnapshotRun.terminateApp) {
+                quit: @escaping @MainActor (Int32) -> Void = SnapshotRun.terminateApp) {
         self.request = request
         self.layout = layout
         self.layoutData = layoutData
@@ -42,24 +48,45 @@ public final class SnapshotRun {
         self.quit = quit
     }
 
+    /// A run whose `quit` doesn't take the exit code: the app's own quit decides how the process exits.
+    public convenience init(request: SnapshotRequest,
+                            layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                            layoutData: (@MainActor (CGSize) -> Data?)? = nil,
+                            output: @escaping @MainActor (String) -> Void = { print($0) },
+                            quit: @escaping @MainActor () -> Void) {
+        self.init(request: request, layout: layout, layoutData: layoutData, output: output, quit: { _ in quit() })
+    }
+
     /// The run asked for in `env`, or nil when `APP_SNAPSHOT` isn't set. Snapshots never run against real data:
     /// without `APP_STORE` in /tmp, prints "SNAPSHOT refused: <refusal>", quits, and returns nil. In a snapshot run
     /// stdout becomes line-buffered, as in a self-test, so every line reaches the script at once and a crash keeps
     /// the lines before it.
+    /// A refused run quits with 1.
     public static func requested(env: [String: String] = ProcessInfo.processInfo.environment,
                                  refusal: String = "set APP_STORE to a file in /tmp",
                                  layout: (@MainActor (URL, CGSize) -> Void)? = nil,
                                  layoutData: (@MainActor (CGSize) -> Data?)? = nil,
                                  output: @escaping @MainActor (String) -> Void = { print($0) },
-                                 quit: @escaping @MainActor () -> Void = SnapshotRun.terminateApp) -> SnapshotRun? {
+                                 quit: @escaping @MainActor (Int32) -> Void = SnapshotRun.terminateApp) -> SnapshotRun? {
         guard let request = SnapshotRequest(env: env) else { return nil }
         SelfTest.printLinesAtOnce()
         guard TestRun.hasTestStore(env: env) else {
             output("SNAPSHOT refused: \(refusal)")
-            quit()
+            quit(1)
             return nil
         }
         return SnapshotRun(request: request, layout: layout, layoutData: layoutData, output: output, quit: quit)
+    }
+
+    /// `requested` with a `quit` that doesn't take the exit code.
+    public static func requested(env: [String: String] = ProcessInfo.processInfo.environment,
+                                 refusal: String = "set APP_STORE to a file in /tmp",
+                                 layout: (@MainActor (URL, CGSize) -> Void)? = nil,
+                                 layoutData: (@MainActor (CGSize) -> Data?)? = nil,
+                                 output: @escaping @MainActor (String) -> Void = { print($0) },
+                                 quit: @escaping @MainActor () -> Void) -> SnapshotRun? {
+        requested(env: env, refusal: refusal, layout: layout, layoutData: layoutData, output: output,
+                  quit: { (_: Int32) in quit() })
     }
 
     /// True when `page` should be shot (`APP_SNAPSHOT_PAGES`).
@@ -114,16 +141,11 @@ public final class SnapshotRun {
     }
 
     /// Takes `<name>-<appearance>.png` of `window`, the main window when nil. Prints "SNAPSHOT no window" when
-    /// there is none.
+    /// there is none. A capture that fails or finds no window makes the run exit with 1.
     @discardableResult
     public func capture(_ name: String, _ appearance: Appearance, window: NSWindow? = nil,
                         area: WindowShot.Area = .window, fallback: Bool = true) async -> WindowShot.Outcome {
-        guard let window = window ?? WindowShot.mainWindow() else {
-            output("SNAPSHOT no window")
-            return .noWindow
-        }
-        return await WindowShot.capture(window, to: url(name, appearance), area: area, fallback: fallback, layout: layout,
-                                        layoutData: layoutData, output: output)
+        await take(url(name, appearance), window: window, area: area, fallback: fallback)
     }
 
     /// Takes `<name>.png` of `window`, the main window when nil, in the look the app has now: a shot taken once,
@@ -132,12 +154,25 @@ public final class SnapshotRun {
     @discardableResult
     public func capture(_ name: String, window: NSWindow? = nil, area: WindowShot.Area = .window,
                         fallback: Bool = true) async -> WindowShot.Outcome {
+        await take(url(name), window: window, area: area, fallback: fallback)
+    }
+
+    private func take(_ url: URL, window: NSWindow?, area: WindowShot.Area, fallback: Bool) async -> WindowShot.Outcome {
         guard let window = window ?? WindowShot.mainWindow() else {
             output("SNAPSHOT no window")
+            failures += 1
             return .noWindow
         }
-        return await WindowShot.capture(window, to: url(name), area: area, fallback: fallback, layout: layout,
-                                        layoutData: layoutData, output: output)
+        let outcome = await WindowShot.capture(window, to: url, area: area, fallback: fallback, layout: layout,
+                                               layoutData: layoutData, output: output)
+        if outcome == .failed { failures += 1 }
+        return outcome
+    }
+
+    /// Counts a capture the app took itself (`WindowShot.captureNow`): a failed one, or none, makes the run exit
+    /// with 1.
+    public func record(_ outcome: WindowShot.Outcome) {
+        if outcome == .failed || outcome == .noWindow { failures += 1 }
     }
 
     /// Runs `body` once in light and once in dark, with the look applied first.
@@ -215,19 +250,22 @@ public final class SnapshotRun {
         }
     }
 
-    /// Prints "SNAPSHOT done <folder>" and quits.
+    /// Prints "SNAPSHOT done <folder>" and quits with `exitCode`: 1 when a capture failed or found no window.
     public func finish() {
         output("SNAPSHOT done \(request.folder.path)")
         wake = nil
-        quit()
+        quit(exitCode)
     }
 
-    /// Closes sheets, since an open sheet refuses terminate and the run would wait forever, then quits.
+    /// Closes sheets, since an open sheet refuses terminate and the run would wait forever, then quits; the process
+    /// exits with 0, or by itself after `SelfTest.quitGrace` if the app's quit was cancelled.
     public static func terminateApp() {
-        for window in NSApp.windows {
-            if let sheet = window.attachedSheet { window.endSheet(sheet) }
-        }
-        NSApp.terminate(nil)
+        terminateApp(0)
+    }
+
+    /// `SelfTest.terminateApp`: quits, and the process exits with `code` however the app quits.
+    public static func terminateApp(_ code: Int32) {
+        SelfTest.terminateApp(code)
     }
 
     @concurrent

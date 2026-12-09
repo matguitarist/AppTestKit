@@ -138,6 +138,32 @@ struct SnapshotRunTests {
         SelfTest.printLinesAtOnce()
     }
 
+    @Test("a run quits with 1 when a capture found no window or failed, 0 when every one was written")
+    func exitCodes() async {
+        _ = NSApplication.shared
+        var codes: [Int32] = []
+        let folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clean = SnapshotRun(request: SnapshotRequest(folder: folder), output: { _ in }, quit: { codes.append($0) })
+        clean.finish()
+        let missing = SnapshotRun(request: SnapshotRequest(folder: folder), output: { _ in }, quit: { codes.append($0) })
+        if WindowShot.mainWindow() == nil { await missing.capture("library", .light) } else { missing.record(.noWindow) }
+        #expect(missing.failures == 1)
+        missing.finish()
+        let failed = SnapshotRun(request: SnapshotRequest(folder: folder), output: { _ in }, quit: { codes.append($0) })
+        failed.record(.failed)
+        failed.record(.drawn)
+        failed.finish()
+        #expect(codes == [0, 1, 1])
+    }
+
+    @Test("a refused run quits with 1")
+    func refusedCode() {
+        var codes: [Int32] = []
+        #expect(SnapshotRun.requested(env: ["APP_SNAPSHOT": "/tmp/s"], output: { _ in }, quit: { codes.append($0) }) == nil)
+        #expect(codes == [1])
+    }
+
     @Test("pages not asked for are skipped without touching a window")
     func skipped() async {
         let run = SnapshotRun(request: SnapshotRequest(folder: URL(fileURLWithPath: "/tmp/s"), pages: ["library"]),
@@ -181,4 +207,10 @@ struct SnapshotRunTests {
         try data.write(to: file)
         #expect(NSImage(contentsOf: file) != nil)
     }
+}
+
+/// The way apps start a snapshot run today, compiled, never run: the default quit ends the app.
+@MainActor
+func exampleSnapshotRequest() -> SnapshotRun? {
+    SnapshotRun.requested(layout: { _, _ in })
 }

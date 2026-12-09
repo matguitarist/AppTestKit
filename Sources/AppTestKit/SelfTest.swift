@@ -34,6 +34,7 @@ public final class SelfTest {
 
     private let output: @MainActor (String) -> Void
     private let quit: @MainActor (Int32) -> Void
+    private var watchdog: Task<Void, Never>?
 
     /// `output` gets each line; `quit` ends the run with the exit code. Tests pass their own; apps use the defaults,
     /// which print to stdout and quit through `NSApp.terminate`.
@@ -95,6 +96,8 @@ public final class SelfTest {
     private func end(code: Int32) {
         isFinished = true
         exitCode = code
+        watchdog?.cancel()
+        watchdog = nil
         quit(code)
     }
 
@@ -103,10 +106,13 @@ public final class SelfTest {
     /// Runs `body` when the app was started with `--selftest`, then prints the summary and quits.
     /// Refuses (exit 1) unless `APP_STORE` is a file in /tmp and `allowed` holds, an app's own extra condition
     /// (a sample tree in place, a pretend backend). Lines print at once, so a crash keeps the lines before it.
+    /// A run still going after `deadline` (nil: none) fails "the self-test finished within <deadline>", its task is
+    /// cancelled, and it ends with the summary, so a check that never returns can't hold the script forever.
     /// Returns the task, or nil when the self-test wasn't asked for or was refused.
     @discardableResult
     public func run(refusal: String = "set APP_STORE to a file in /tmp",
                     allowed: Bool = true,
+                    deadline: Duration? = SelfTest.defaultDeadline,
                     arguments: [String] = CommandLine.arguments,
                     env: [String: String] = ProcessInfo.processInfo.environment,
                     _ body: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
@@ -116,10 +122,28 @@ public final class SelfTest {
             refuse(refusal)
             return nil
         }
-        return Task { @MainActor in
+        let task = Task { @MainActor in
             await body()
             finish()
         }
+        if let deadline {
+            watchdog = Task { @MainActor [weak self] in
+                guard (try? await Task.sleep(for: deadline)) != nil, let self, !self.isFinished else { return }
+                self.check("the self-test finished within \(Self.describe(deadline))", false, "still running")
+                task.cancel()
+                self.finish()
+            }
+        }
+        return task
+    }
+
+    /// How long a self-test may run before it fails and ends: 15 minutes.
+    public nonisolated static let defaultDeadline: Duration = .seconds(15 * 60)
+
+    /// "0.05 s", "900 s".
+    nonisolated static func describe(_ duration: Duration) -> String {
+        let (seconds, attoseconds) = duration.components
+        return String(format: "%g s", Double(seconds) + Double(attoseconds) / 1e18)
     }
 
     // MARK: The shared run
@@ -152,15 +176,16 @@ public final class SelfTest {
     /// `run` on the shared run.
     @discardableResult
     public static func run(refusal: String = "set APP_STORE to a file in /tmp", allowed: Bool = true,
+                           deadline: Duration? = SelfTest.defaultDeadline,
                            _ body: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
-        shared.run(refusal: refusal, allowed: allowed, body)
+        shared.run(refusal: refusal, allowed: allowed, deadline: deadline, body)
     }
 
     /// The shared run's exit code. Read it in `applicationWillTerminate`, or call `exitIfRequested()`.
     public static var exitCode: Int32 { shared.exitCode }
 
     /// For `applicationWillTerminate`, after the app's own work (flushing its log): in a self-test run, exits with
-    /// the result, since a normal quit would exit with 0 whatever failed.
+    /// the result. No longer needed: `terminateApp` already makes the process exit with the run's code. Harmless.
     public static func exitIfRequested() {
         if requested { exit(shared.exitCode) }
     }
@@ -186,13 +211,16 @@ public final class SelfTest {
         print(line)
     }
 
-    /// Closes sheets, since an open sheet refuses terminate and the run would wait forever, then quits through
-    /// `NSApp.terminate`, never `exit()`, so the app saves and flushes as usual.
+    /// How long `NSApp.terminate` may take before a test run exits by itself: an app whose quit confirmation
+    /// cancels terminate, or that never answers it, would otherwise hold the script forever.
+    public static var quitGrace: Duration = .seconds(10)
+
+    /// Ends a test run with `code`: the process will exit with it however it ends, even if the app never calls
+    /// `exitIfRequested()`. Closes sheets, since an open sheet refuses terminate, then quits through
+    /// `NSApp.terminate` so the app saves and flushes as usual; if the app is still running after `quitGrace`
+    /// (its quit was cancelled), exits directly.
     public static func terminateApp(_ code: Int32) {
-        for window in NSApp.windows {
-            if let sheet = window.attachedSheet { window.endSheet(sheet) }
-        }
-        NSApp.terminate(nil)
+        ProcessEnd.live().end(code)
     }
 
     /// Makes stdout line-buffered, so every line reaches the script at once, the app's own prints included.

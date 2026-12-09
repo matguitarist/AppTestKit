@@ -1,5 +1,29 @@
 # Fix log
 
+## 2026-12-09 Snapshot runs always exited with 0
+
+Symptom: tools/snap.sh reported success when a page printed "SNAPSHOT failed <path>" or "SNAPSHOT no window", and when
+the run printed "SNAPSHOT refused: …".
+Cause: `SnapshotRun` counted nothing, and its `quit` took no exit code, so `NSApp.terminate` exited with 0.
+Fix: `SnapshotRun` counts failed and missing captures (`failures`, `exitCode`, `record(_:)` for `captureNow`), and
+`quit` now takes the code: `finish()` quits with 1 after a failure, a refusal quits with 1. The old `quit: () -> Void`
+overloads remain.
+Rule: a run a script checks must say how it went in its exit code, not only in its lines.
+
+## 2026-12-09 A failed self-test exited 0, or never exited
+
+Symptom: tools/selftest.sh saw exit 0 after "SELFTEST FAIL 1 of 42 checks" in an app that never called
+`SelfTest.exitIfRequested()`; an app whose quit confirmation cancels terminate hung after the summary; a check that
+never returned held the script forever.
+Cause: `NSApp.terminate` always exits with 0, and the run trusted the app to replace that code, to let terminate go
+through, and its checks to end.
+Fix: `SelfTest.terminateApp` (the default `quit`, which `SnapshotRun` uses too) arms the code in an `atexit` handler
+(`ExitStatus`), asks `NSApp.terminate`, and exits directly after `SelfTest.quitGrace` (10 s) if the app is still
+there (`ProcessEnd`). `SelfTest.run(deadline:)` (15 minutes by default) fails "the self-test finished within …",
+cancels the run and ends it.
+Rule: a test mode enforces its own exit code and its own end; never rely on the app's delegate or quit flow to
+report the result.
+
 ## 2026-12-09 A failed screencapture could pass for a capture
 
 Symptom: "SNAPSHOT <path>" printed for a PNG that was empty or broken, so the run looked fine and the picture was
