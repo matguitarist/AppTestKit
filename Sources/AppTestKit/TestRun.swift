@@ -37,14 +37,17 @@ public enum TestRun {
     }
 
     /// True when `path` is a file inside /tmp or /private/tmp, after `..` and symbolic links are followed.
-    /// "/tmp" itself, "/tmpfoo/x" and "/tmp/../Users/x" are not.
+    /// "/tmp" itself, "/tmpfoo/x", "/tmp/../Users/x" and any relative path ("tmp/x.json", which would depend on the
+    /// folder the app runs from) are not.
     public static func isInTemporaryFolder(_ path: String) -> Bool {
         isInTemporaryFolder(path, resolve: { $0.resolvingSymlinksInPath() })
     }
 
     /// `isInTemporaryFolder` with the way links are followed given, for tests.
     static func isInTemporaryFolder(_ path: String, resolve: (URL) -> URL) -> Bool {
-        guard !path.isEmpty else { return false }
+        // Only an absolute path: a relative one is read against the working directory, so the answer would change
+        // with where the app was started (/ from Finder, a clone under /private/tmp, the home folder).
+        guard path.hasPrefix("/") else { return false }
         let url = URL(fileURLWithPath: path).standardizedFileURL
         // The path as written and where it leads must both be inside: a link in /tmp can point anywhere.
         return [url.path, resolve(url).path].allSatisfy { candidate in

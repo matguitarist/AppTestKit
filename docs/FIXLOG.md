@@ -1,5 +1,17 @@
 # Fix log
 
+## 2026-12-09 A relative APP_STORE was accepted or refused depending on the folder
+
+Symptom: the "anything else is refused" test with "tmp/x.json" passed in ~/Developer/AppTestKit and failed in a clone
+under /private/tmp; `APP_STORE=tmp/x.json` was a valid store for an app started from / (Finder) or anywhere in /tmp,
+and refused from the home folder.
+Cause: `TestRun.isInTemporaryFolder` built `URL(fileURLWithPath:)` from the path, which reads a relative path against
+the process's working directory, so the check answered for wherever the app was started.
+Fix: `TestRun.isInTemporaryFolder` refuses any path that doesn't start with "/", so `storeURL` and `store` refuse
+it too. Test: "a relative APP_STORE is refused wherever the app runs from" (64 "../" then tmp/x.json, which lands in
+/tmp from any folder). Every app's selftest.sh and snap.sh already pass an absolute /tmp path.
+Rule: A safety check on a path takes only absolute paths: never let the working directory decide what it answers.
+
 ## 2026-12-09 Snapshot runs always exited with 0
 
 Symptom: tools/snap.sh reported success when a page printed "SNAPSHOT failed <path>" or "SNAPSHOT no window", and when

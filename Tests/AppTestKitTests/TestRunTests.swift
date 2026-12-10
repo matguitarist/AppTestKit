@@ -19,6 +19,16 @@ struct TestRunTests {
         #expect(!TestRun.isInTemporaryFolder(path))
     }
 
+    /// A relative path leads wherever the app happens to run from: refused, so the answer is the same from any folder.
+    /// Enough ".." climbs from any working directory to /, so without the rule this one would land in /tmp everywhere.
+    @Test("a relative APP_STORE is refused wherever the app runs from")
+    func relativePath() {
+        let climbs = String(repeating: "../", count: 64) + "tmp/x.json"
+        #expect(!TestRun.isInTemporaryFolder(climbs))
+        #expect(throws: TestRun.Refusal.outsideTemporaryFolder(climbs)) { try TestRun.storeURL(env: ["APP_STORE": climbs], arguments: []) }
+        #expect(!TestRun.isInTemporaryFolder("./x.json"))
+    }
+
     @Test("the system's own temporary folder isn't /tmp")
     func temporaryDirectory() {
         let file = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID()).json")
