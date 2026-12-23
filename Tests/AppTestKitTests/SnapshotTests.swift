@@ -49,6 +49,25 @@ struct SnapshotRequestTests {
         #expect(Appearance.allCases.map(\.rawValue) == ["light", "dark"])
         #expect(Appearance.light.name == .aqua && Appearance.dark.name == .darkAqua)
     }
+
+    @Test("APP_SNAPSHOT_APPEARANCE limits the run to light or dark, defaulting to both")
+    func appearanceFilter() throws {
+        let light = try #require(SnapshotRequest(env: ["APP_SNAPSHOT": "/tmp/s", "APP_SNAPSHOT_APPEARANCE": "light"]))
+        #expect(light.appearance == .light)
+        #expect(light.appearances == [.light])
+
+        let dark = try #require(SnapshotRequest(env: ["APP_SNAPSHOT": "/tmp/s", "APP_SNAPSHOT_APPEARANCE": " DARK "]))
+        #expect(dark.appearance == .dark)
+        #expect(dark.appearances == [.dark])
+
+        let invalid = try #require(SnapshotRequest(env: ["APP_SNAPSHOT": "/tmp/s", "APP_SNAPSHOT_APPEARANCE": "sepia"]))
+        #expect(invalid.appearance == nil)
+        #expect(invalid.appearances == [.light, .dark])
+
+        let unset = try #require(SnapshotRequest(env: ["APP_SNAPSHOT": "/tmp/s"]))
+        #expect(unset.appearance == nil)
+        #expect(unset.appearances == [.light, .dark])
+    }
 }
 
 @MainActor
@@ -107,14 +126,17 @@ struct SnapshotRunTests {
         #expect(outcome != .noWindow)
     }
 
-    @Test("layoutData's bytes land next to the PNG, with the window's content size")
+    @Test("layoutData's bytes land next to the PNG, with the window's content size, and avoid double writes")
     func layoutData() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         var sizes: [CGSize] = []
-        let run = SnapshotRun(request: SnapshotRequest(folder: folder), layoutData: { sizes.append($0); return Data("{}".utf8) },
+        var legacyLayoutCalls = 0
+        let run = SnapshotRun(request: SnapshotRequest(folder: folder),
+                              layout: { _, _ in legacyLayoutCalls += 1 },
+                              layoutData: { sizes.append($0); return Data("{}".utf8) },
                               output: { _ in }, quit: {})
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled],
                               backing: .buffered, defer: false)
@@ -122,6 +144,7 @@ struct SnapshotRunTests {
         defer { window.close() }
         await run.capture("probed", .dark, window: window)
         #expect(sizes == [CGSize(width: 200, height: 120)])
+        #expect(legacyLayoutCalls == 0)
         let file = WindowShot.layoutURL(for: run.url("probed", .dark))
         #expect(try Data(contentsOf: file) == Data("{}".utf8))
     }

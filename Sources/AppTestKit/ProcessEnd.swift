@@ -15,14 +15,41 @@ struct ProcessEnd {
 
     static func live() -> ProcessEnd {
         ProcessEnd(arm: ExitStatus.arm, terminate: {
-            for window in NSApp.windows {
-                if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            guard let app = NSApp else { return }
+            if dismissSheets(in: app.windows) {
+                // Give AppKit a brief tick to finish tearing down sheet modal sessions before terminate.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(50))
+                    _ = dismissSheets(in: app.windows)
+                    app.terminate(nil)
+                }
+            } else {
+                app.terminate(nil)
             }
-            NSApp.terminate(nil)
         }, exit: { code in
             fflush(nil)
             Foundation.exit(code)
         }, grace: SelfTest.quitGrace)
+    }
+
+    /// Dismisses any attached sheets (including nested sheets, deepest first) and returns true if any were dismissed.
+    @discardableResult
+    static func dismissSheets(in windows: [NSWindow]) -> Bool {
+        var dismissed = false
+        for window in windows {
+            var chain: [(parent: NSWindow, sheet: NSWindow)] = []
+            var current = window
+            while let sheet = current.attachedSheet, !chain.contains(where: { $0.sheet === sheet }) {
+                chain.append((current, sheet))
+                current = sheet
+            }
+            for (parent, sheet) in chain.reversed() {
+                parent.endSheet(sheet)
+                sheet.orderOut(nil)
+                dismissed = true
+            }
+        }
+        return dismissed
     }
 
     /// Arms the code, asks the app to quit, and exits directly when it is still here after `grace`.

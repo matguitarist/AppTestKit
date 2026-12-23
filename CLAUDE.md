@@ -35,7 +35,7 @@ Shared rules for how every project is laid out and named:
 - Every line goes through the run's own `output`, passed down, never a global; stdout is line-buffered in both modes.
 - Nothing app-specific: no pages, no models, no grid probes. An app passes closures.
 - Swift 6 strict concurrency, no warnings. The UI types are `@MainActor`; screencapture and file writes run off
-  the main thread (`@concurrent`), except `WindowShot.captureNow`, which says it blocks.
+  the main thread (`Task.detached`), except `WindowShot.captureNow`, which says it blocks.
 - Quit through `NSApp.terminate` after closing sheets, never `exit()`, except `TestRun.store` before anything
   is opened, `SelfTest.exitIfRequested` in `applicationWillTerminate`, and `ProcessEnd`: its `atexit` handler
   replaces terminate's 0 with the run's code, and it exits directly when the app is still there after

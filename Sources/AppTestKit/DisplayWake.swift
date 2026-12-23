@@ -10,12 +10,12 @@ public final class DisplayWake: Sendable {
     /// Wakes the display and keeps it on. `reason` shows in `pmset -g assertions`.
     public init(reason: String = "Snapshots") {
         var activity: IOPMAssertionID = 0
-        IOPMAssertionDeclareUserActivity(reason as CFString, kIOPMUserActiveLocal, &activity)
+        let activityStatus = IOPMAssertionDeclareUserActivity(reason as CFString, kIOPMUserActiveLocal, &activity)
+        self.activity = activityStatus == kIOReturnSuccess ? activity : 0
         var awake: IOPMAssertionID = 0
-        IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
-                                    IOPMAssertionLevel(kIOPMAssertionLevelOn), reason as CFString, &awake)
-        self.activity = activity
-        self.awake = awake
+        let awakeStatus = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                                                      IOPMAssertionLevel(kIOPMAssertionLevelOn), reason as CFString, &awake)
+        self.awake = awakeStatus == kIOReturnSuccess ? awake : 0
     }
 
     deinit {

@@ -64,15 +64,36 @@ struct SelfTestTests {
         #expect(recorder.test.exitCode == 1)
     }
 
-    @Test("finish runs once")
+    @Test("finish runs once, and late checks or skips after finish are ignored")
     func finishOnce() {
         let recorder = Recorder()
         recorder.test.check("one", false)
         recorder.test.finish(code: 1)
         recorder.test.finish()
         recorder.test.refuse("late")
+        #expect(!recorder.test.check("late pass", true))
+        #expect(!recorder.test.check("late fail", false, "should not print"))
+        recorder.test.skip("late skip")
         #expect(recorder.exits == [1])
+        #expect(recorder.test.count == 1)
+        #expect(recorder.test.failures == 1)
+        #expect(recorder.lines == ["FAIL one"])
         #expect(!recorder.lines.contains { $0.hasPrefix("SELFTEST") })
+    }
+
+    @Test("late checks after a deadline timeout do not print after SELFTEST FAIL")
+    func lateCheckAfterDeadline() async {
+        let recorder = Recorder()
+        let task = recorder.test.run(deadline: .milliseconds(40), arguments: ["--selftest"], env: testStore) {
+            try? await Task.sleep(for: .seconds(5))
+            recorder.test.check("after deadline", true)
+            recorder.test.skip("after deadline")
+        }
+        await task?.value
+        #expect(recorder.lines == [
+            "FAIL the self-test finished within 0.04 s: still running",
+            "SELFTEST FAIL 1 of 1 checks",
+        ])
     }
 
     @Test("skip says what didn't run, and isn't a check")

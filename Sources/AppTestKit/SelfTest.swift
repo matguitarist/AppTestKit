@@ -46,9 +46,10 @@ public final class SelfTest {
 
     // MARK: Checks
 
-    /// Records one check: "PASS name", or "FAIL name: detail". Returns `ok`.
+    /// Records one check: "PASS name", or "FAIL name: detail". Returns `ok` (or `false` once finished).
     @discardableResult
     public func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") -> Bool {
+        guard !isFinished else { return false }
         count += 1
         if ok {
             output("PASS \(name)")
@@ -64,12 +65,14 @@ public final class SelfTest {
     @discardableResult
     public func check(_ name: String, within timeout: Duration, _ condition: @MainActor () -> Bool,
                       detail: @MainActor () -> String = { "" }) async -> Bool {
+        guard !isFinished else { return false }
         let ok = await Self.wait(upTo: timeout, until: condition)
-        return check(name, ok, ok ? "" : detail())
+        return check(name, ok, ok || isFinished ? "" : detail())
     }
 
     /// Says a part of the test didn't run, and why: "SKIP what". Not a check.
     public func skip(_ what: String) {
+        guard !isFinished else { return }
         output("SKIP \(what)")
     }
 

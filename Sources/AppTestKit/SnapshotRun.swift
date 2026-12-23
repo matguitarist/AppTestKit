@@ -27,12 +27,16 @@ public final class SnapshotRun {
 
     /// Captures that wrote nothing ("SNAPSHOT failed …") or found no window ("SNAPSHOT no window") so far.
     public private(set) var failures = 0
+    /// True once `finish` has run: later calls do nothing.
+    public private(set) var isFinished = false
     /// What `finish` quits with: 0 when every capture was written, 1 otherwise.
     public var exitCode: Int32 { failures == 0 ? 0 : 1 }
 
     private let output: @MainActor (String) -> Void
     private let quit: @MainActor (Int32) -> Void
     private var wake: DisplayWake?
+    private var savedAppearance: NSAppearance?
+    private var hasSavedAppearance = false
 
     /// A run for `request`. `output` gets each line of the run's own; `quit` ends the app with the exit code:
     /// by default through `NSApp.terminate`, and the process exits with that code however the app quits.
@@ -113,24 +117,26 @@ public final class SnapshotRun {
     /// to its content's smallest size) or `APP_SNAPSHOT_SIZE`.
     public func start(wait: Duration = .seconds(1.5), mainFrame: NSRect? = nil) async {
         wake = DisplayWake()
+        saveAppearanceIfNeeded()
         let folder = request.folder
         await Self.makeFolder(folder)
         NSApp.activate()
         WindowShot.mainWindow()?.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: wait)
+        NSApp.activate()
         guard let main = WindowShot.mainWindow() else { return }
+        main.makeKeyAndOrderFront(nil)
         if let mainFrame {
             main.setFrameAutosaveName("")
             main.setFrame(mainFrame, display: true)
             try? await Task.sleep(for: .seconds(0.5))
         }
-        if request.smallest {
-            main.setContentSize(NSSize(width: 1, height: 1))
-            try? await Task.sleep(for: .seconds(0.5))
-        }
         if let size = request.size {
             main.setContentSize(size)
             main.center()
+            try? await Task.sleep(for: .seconds(0.5))
+        } else if request.smallest {
+            main.setContentSize(NSSize(width: 1, height: 1))
             try? await Task.sleep(for: .seconds(0.5))
         }
     }
@@ -175,9 +181,11 @@ public final class SnapshotRun {
         if outcome == .failed || outcome == .noWindow { failures += 1 }
     }
 
-    /// Runs `body` once in light and once in dark, with the look applied first.
+    /// Runs `body` in each requested appearance (light and dark by default, or the single one from
+    /// `APP_SNAPSHOT_APPEARANCE`), with the look applied first.
     public func forEachAppearance(_ body: @MainActor (Appearance) async -> Void) async {
-        for appearance in Appearance.allCases {
+        saveAppearanceIfNeeded()
+        for appearance in request.appearances {
             appearance.apply()
             await body(appearance)
         }
@@ -205,8 +213,8 @@ public final class SnapshotRun {
     }
 
     /// One state, when asked for: in each look, `show` sets it up, it settles, it is shot as
-    /// `<name>-<appearance>.png`, and `hide` puts things back. For a sheet, `window` returns
-    /// `WindowShot.mainWindow()?.attachedSheet`.
+    /// `<name>-<appearance>.png`, and `hide` puts things back. When `hide` is nil, `show` runs only once before
+    /// the second appearance. For a sheet, `window` returns `WindowShot.mainWindow()?.attachedSheet`.
     /// `when` is the name `APP_SNAPSHOT_PAGES` asks for when it isn't the file's (`"progress"` for
     /// `apps-progress-light.png`); `group` ("sheets") shoots it when the group is asked for too.
     public func shoot(_ name: String,
@@ -218,9 +226,15 @@ public final class SnapshotRun {
                       show: @MainActor () async -> Void = {},
                       hide: (@MainActor () async -> Void)? = nil) async {
         guard wants(key ?? name, in: group) else { return }
+        var isFirst = true
         await forEachAppearance { appearance in
-            await show()
-            await pause(settle)
+            if hide != nil || isFirst {
+                await show()
+                await pause(settle)
+                isFirst = false
+            } else if settle > .zero {
+                await pause(min(settle, .milliseconds(200)))
+            }
             await capture(name, appearance, window: window(), area: area)
             if let hide {
                 await hide()
@@ -229,32 +243,49 @@ public final class SnapshotRun {
         }
     }
 
-    /// Every Settings tab, when "settings" is asked for: `open` opens the window, then in each look each tab is
-    /// chosen with `select` and shot as `settings-<tab>-<appearance>.png`. `window` finds the Settings window;
-    /// by default the front titled window that isn't the main one, a sheet or a panel.
+    /// Every Settings tab asked for ("settings" for all, or "settings-<tab>" for individual tabs): `open` opens the
+    /// window, then in each look each tab is chosen with `select` and shot as `settings-<tab>-<appearance>.png`.
+    /// `window` finds the Settings window; by default the front titled window that isn't the main one, a sheet or
+    /// a panel. Closes the Settings window when done.
     public func shootSettings(tabs: [String],
                               open: @MainActor () -> Void,
                               select: @MainActor (String) async -> Void,
                               window: (@MainActor () -> NSWindow?)? = nil) async {
-        guard wants("settings") else { return }
+        let wantedTabs = tabs.filter { wants("settings-\($0)", in: "settings") }
+        guard !wantedTabs.isEmpty else { return }
         let main = WindowShot.mainWindow()
         open()
         await pause(.seconds(1))
+        var settingsWindow: NSWindow?
         await forEachAppearance { appearance in
-            for tab in tabs {
+            for tab in wantedTabs {
                 await select(tab)
                 await pause()
                 let settings = window?() ?? WindowShot.otherWindow(excluding: [main])
+                if settingsWindow == nil { settingsWindow = settings }
                 await capture("settings-\(tab)", appearance, window: settings)
             }
         }
+        (settingsWindow ?? window?() ?? WindowShot.otherWindow(excluding: [main]))?.close()
     }
 
     /// Prints "SNAPSHOT done <folder>" and quits with `exitCode`: 1 when a capture failed or found no window.
+    /// Restores the previous app appearance and is safe to call more than once.
     public func finish() {
+        guard !isFinished else { return }
+        isFinished = true
+        if hasSavedAppearance, let app = NSApp {
+            app.appearance = savedAppearance
+        }
         output("SNAPSHOT done \(request.folder.path)")
         wake = nil
         quit(exitCode)
+    }
+
+    private func saveAppearanceIfNeeded() {
+        guard !hasSavedAppearance, let app = NSApp else { return }
+        savedAppearance = app.appearance
+        hasSavedAppearance = true
     }
 
     /// Closes sheets, since an open sheet refuses terminate and the run would wait forever, then quits; the process
@@ -268,8 +299,9 @@ public final class SnapshotRun {
         SelfTest.terminateApp(code)
     }
 
-    @concurrent
     private nonisolated static func makeFolder(_ folder: URL) async {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }.value
     }
 }

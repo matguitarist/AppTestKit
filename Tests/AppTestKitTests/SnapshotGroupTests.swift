@@ -41,6 +41,8 @@ struct SnapshotRunGroupTests {
     @Test("shootPages takes a group and a settle time per page")
     func pagesInGroup() async {
         _ = NSApplication.shared
+        let previous = NSApp.appearance
+        defer { NSApp.appearance = previous }
         var lines: [String] = []
         let run = SnapshotRun(request: SnapshotRequest(folder: FileManager.default.temporaryDirectory
                                   .appending(path: "AppTestKit-\(UUID())"), pages: ["states"]),
@@ -65,5 +67,77 @@ struct SnapshotRunGroupTests {
             #expect(await run.capture("board-print") == .noWindow)
             #expect(lines == ["SNAPSHOT no window"])
         }
+    }
+
+    @Test("APP_SNAPSHOT_APPEARANCE runs only the requested look, and finish is idempotent and restores appearance")
+    func appearanceAndFinish() async {
+        _ = NSApplication.shared
+        let saved = NSApp.appearance
+        let initial = NSAppearance(named: .aqua)
+        NSApp.appearance = initial
+        defer { NSApp.appearance = saved }
+
+        var lines: [String] = []
+        var quits = 0
+        let run = SnapshotRun(request: SnapshotRequest(folder: URL(fileURLWithPath: "/tmp/s"), appearance: .dark),
+                              output: { lines.append($0) }, quit: { _ in quits += 1 })
+        var looks: [Appearance] = []
+        await run.forEachAppearance { looks.append($0) }
+        #expect(looks == [.dark])
+        #expect(NSApp.appearance?.name == .darkAqua)
+
+        run.finish()
+        run.finish()
+        #expect(run.isFinished)
+        #expect(quits == 1)
+        #expect(lines == ["SNAPSHOT done /tmp/s"])
+        #expect(NSApp.appearance === initial)
+    }
+
+    @Test("shoot calls show once when hide is nil, and twice when hide is provided")
+    func shootShowOnce() async {
+        _ = NSApplication.shared
+        let saved = NSApp.appearance
+        defer { NSApp.appearance = saved }
+
+        let run = SnapshotRun(request: SnapshotRequest(folder: URL(fileURLWithPath: "/tmp/s")),
+                              output: { _ in }, quit: {})
+        var showOnlyCount = 0
+        await run.shoot("once", settle: .zero, show: { showOnlyCount += 1 })
+        #expect(showOnlyCount == 1)
+
+        var showWithHideCount = 0
+        var hideCount = 0
+        await run.shoot("toggle", settle: .zero, show: { showWithHideCount += 1 }, hide: { hideCount += 1 })
+        #expect(showWithHideCount == 2)
+        #expect(hideCount == 2)
+    }
+
+    @Test("shootSettings filters individual settings-<tab> pages and closes the Settings window when done")
+    func settingsFilterAndClose() async {
+        _ = NSApplication.shared
+        let saved = NSApp.appearance
+        defer { NSApp.appearance = saved }
+
+        let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+                                      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        settingsWindow.isReleasedWhenClosed = false
+        defer { settingsWindow.close() }
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let run = SnapshotRun(request: SnapshotRequest(folder: folder, pages: ["settings-general", "settings-sync"]),
+                              output: { _ in }, quit: {})
+        run.settle = .zero
+        var opened = 0
+        var selected: [String] = []
+        await run.shootSettings(tabs: ["general", "appearance", "sync"],
+                                open: { opened += 1; settingsWindow.makeKeyAndOrderFront(nil) },
+                                select: { selected.append($0) },
+                                window: { settingsWindow })
+        #expect(opened == 1)
+        #expect(selected == ["general", "sync", "general", "sync"])
+        #expect(!settingsWindow.isVisible)
+        run.finish()
     }
 }

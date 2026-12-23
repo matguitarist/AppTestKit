@@ -40,7 +40,40 @@ public enum TestRun {
     /// "/tmp" itself, "/tmpfoo/x", "/tmp/../Users/x" and any relative path ("tmp/x.json", which would depend on the
     /// folder the app runs from) are not.
     public static func isInTemporaryFolder(_ path: String) -> Bool {
-        isInTemporaryFolder(path, resolve: { $0.resolvingSymlinksInPath() })
+        isInTemporaryFolder(path, resolve: resolveSymlinks)
+    }
+
+    /// Resolves symlinks across every existing path component, even when the final file or deeper folders don't
+    /// exist yet (unlike `URL.resolvingSymlinksInPath()`, which stops if the leaf doesn't exist).
+    static func resolveSymlinks(_ url: URL) -> URL {
+        var current = url.standardized
+        let fileManager = FileManager.default
+        var hops = 0
+        var resolved = false
+        while !resolved {
+            resolved = true
+            let components = current.pathComponents
+            var prefix = URL(fileURLWithPath: "/", isDirectory: true)
+            for index in 1..<components.count {
+                let component = components[index]
+                let candidate = prefix.appendingPathComponent(component, isDirectory: index < components.count - 1)
+                if let destination = try? fileManager.destinationOfSymbolicLink(atPath: candidate.path) {
+                    hops += 1
+                    guard hops <= 40 else { return URL(fileURLWithPath: "/") }
+                    let target = destination.hasPrefix("/")
+                        ? URL(fileURLWithPath: destination).standardized
+                        : prefix.appendingPathComponent(destination).standardized
+                    let remaining = components[(index + 1)...].joined(separator: "/")
+                    current = remaining.isEmpty
+                        ? target
+                        : target.appendingPathComponent(remaining).standardized
+                    resolved = false
+                    break
+                }
+                prefix = candidate
+            }
+        }
+        return current
     }
 
     /// `isInTemporaryFolder` with the way links are followed given, for tests.

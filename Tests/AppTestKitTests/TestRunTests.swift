@@ -46,14 +46,25 @@ struct TestRunTests {
         #expect(TestRun.isInTemporaryFolder("/tmp/App-self.json", resolve: toPrivate))
     }
 
-    @Test("a link in the test's own temporary folder is followed")
+    @Test("a link in /tmp that leads outside /tmp is refused, while a link staying in /tmp is allowed")
     func realLink() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "AppTestKit-\(UUID())", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let link = folder.appending(path: "link")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
-        #expect(!TestRun.isInTemporaryFolder(link.appending(path: "x.json").path))
+        let root = URL(fileURLWithPath: "/tmp/AppTestKit-symlink-test-\(UUID())", isDirectory: true)
+        let insideTarget = root.appending(path: "inside", directoryHint: .isDirectory)
+        let outsideTarget = URL(fileURLWithPath: "/var/tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: insideTarget, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let escapeLink = root.appending(path: "escape")
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outsideTarget)
+        #expect(!TestRun.isInTemporaryFolder(escapeLink.appending(path: "x.json").path))
+
+        let danglingLink = root.appending(path: "dangling")
+        try FileManager.default.createSymbolicLink(at: danglingLink,
+                                                   withDestinationURL: outsideTarget.appending(path: "nonexistent"))
+        #expect(!TestRun.isInTemporaryFolder(danglingLink.appending(path: "x.json").path))
+
+        let insideLink = root.appending(path: "stay")
+        try FileManager.default.createSymbolicLink(at: insideLink, withDestinationURL: insideTarget)
+        #expect(TestRun.isInTemporaryFolder(insideLink.appending(path: "x.json").path))
     }
 
     @Test("no APP_STORE is a normal run")
