@@ -11,7 +11,7 @@ let package = Package(
     ],
     dependencies: [
         // screencapture runs through it: a capture that hangs is stopped instead of holding the run.
-        .package(url: "https://github.com/matguitarist/ProcessKit", from: "0.1.1"),
+        .package(url: "https://github.com/matguitarist/ProcessKit", from: "0.5.0"),
     ],
     targets: [
         .target(name: "AppTestKit", dependencies: [.product(name: "ProcessKit", package: "ProcessKit")]),
