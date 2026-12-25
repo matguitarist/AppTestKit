@@ -21,6 +21,7 @@ Shared rules for how every project is laid out and named:
   - `ProcessEnd`, `ExitStatus` (internal): how a test run quits with its code, whatever the app's own quit does.
   - `WindowShot`: one window to one PNG with screencapture (through ProcessKit), or drawn when Screen Recording is
     off; a screen area holds only the app's own windows.
+  - `SidebarFit`: whether the sidebar's rows stay below the toolbar when a page grows.
   - `Appearance`, `DisplayWake`.
 - `Tests/AppTestKitTests/` Swift Testing. Nothing is written outside the system's temporary folder; /tmp paths in
   tests are only strings.

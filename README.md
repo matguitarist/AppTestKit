@@ -94,6 +94,9 @@ itself. `SelfTest.exitIfRequested()` in `applicationWillTerminate` is no longer 
 - `run(deadline:)` (15 minutes by default, nil for none): a run still going then prints
   "FAIL the self-test finished within 900 s: still running", is cancelled, and ends with the summary.
 - `SelfTest.wait(upTo:until:)` waits for state that settles later, and stops at once when its task is cancelled.
+- `SidebarFit.atSmallestSize()` shrinks the main window and says whether the sidebar's first row is still drawn below
+  the toolbar: `check("the banner leaves the sidebar in place", sidebar.fits, sidebar.detail)`. Use it with the page in
+  its tallest state (a banner, an error).
 - In a unit test, make your own `SelfTest(output:quit:)` and read the lines and the exit code.
 
 ## Snapshots
